@@ -1,0 +1,2 @@
+Fix a crash when assigning a 0-dimensional buffer to a 0-dimensional
+:class:`memoryview` sub-view created with an ellipsis (e.g. ``m[0, ...]``).

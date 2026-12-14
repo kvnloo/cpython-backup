@@ -307,7 +307,8 @@ PyTypeObject _PyManagedBuffer_Type = {
 
 /* The functions in this section take a source and a destination buffer
    with the same logical structure: format, itemsize, ndim and shape
-   are identical, with ndim > 0.
+   are identical, with ndim > 0 (except copy_buffer(), which also handles
+   ndim == 0).
 
    NOTE: All buffers are assumed to have PyBUF_FULL information, which
    is the case for memoryviews! */
@@ -489,10 +490,19 @@ copy_buffer(const Py_buffer *dest, const Py_buffer *src)
 {
     char *mem = NULL;
 
-    assert(dest->ndim > 0);
+    assert(dest->ndim >= 0);
 
     if (!equiv_structure(dest, src))
         return -1;
+
+    if (dest->ndim == 0) {
+        /* 0-D views hold a single scalar at buf with no shape or strides. */
+        assert(src->ndim == 0);
+        if (dest->itemsize > 0) {
+            memmove(dest->buf, src->buf, dest->itemsize);
+        }
+        return 0;
+    }
 
     if (!last_dim_is_contiguous(dest, src)) {
         mem = PyMem_Malloc(dest->shape[dest->ndim-1] * dest->itemsize);
@@ -2757,7 +2767,10 @@ drop_dimension(Py_buffer *view, int dim)
         view->shape[n] = view->shape[n+1];
         view->strides[n] = view->strides[n+1];
     }
-    view->ndim--;
+    if (--view->ndim == 0) {
+        view->shape = NULL;
+        view->strides = NULL;
+    }
 }
 
 /* Select integer 'index' along dimension 'dim', advancing buf and dropping

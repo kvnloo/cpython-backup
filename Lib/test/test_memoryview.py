@@ -930,6 +930,55 @@ class MultidimTest(unittest.TestCase):
         m = memoryview(bytes(range(12))).cast('B', shape=[3, 4])
         self.assertRaises(TypeError, m.__setitem__, 0, bytes([9, 9, 9, 9]))
 
+    def test_zero_dim_subview_with_ellipsis(self):
+        m1 = memoryview(bytearray([10, 20, 30]))
+        for key, expected in (((0, ...), 10), ((..., -1), 30)):
+            with self.subTest(key=key):
+                sub = m1[key]
+                self.assertIsInstance(sub, memoryview)
+                self.assertEqual(sub.ndim, 0)
+                self.assertEqual(sub.shape, ())
+                self.assertEqual(sub.strides, ())
+                self.assertEqual(sub.tolist(), expected)
+                self.assertEqual(sub.tobytes(), bytes([expected]))
+
+        m2 = self.grid()
+        for key, expected in (((1, 2, ...), 6), ((1, ..., 2), 6),
+                              ((..., 1, 2), 6)):
+            with self.subTest(key=key):
+                sub = m2[key]
+                self.assertIsInstance(sub, memoryview)
+                self.assertEqual(sub.ndim, 0)
+                self.assertEqual(sub.shape, ())
+                self.assertEqual(sub.strides, ())
+                self.assertEqual(sub.tolist(), expected)
+
+    def test_zero_dim_subview_assign(self):
+        scalar = memoryview(bytes([99])).cast('B', shape=())
+
+        m1 = memoryview(bytearray([10, 20, 30]))
+        m1[0, ...] = scalar
+        m1[..., -1] = m1[0, ...]
+        m1[1, ...] = m1[1, ...]
+        self.assertEqual(m1.tolist(), [99, 20, 99])
+
+        self.assertRaises(ValueError, m1.__setitem__, (0, ...), b'x')
+        self.assertRaises(TypeError, m1.__setitem__, (0, ...), 99)
+
+        m2 = self.grid()
+        m2[1, 2, ...] = scalar
+        m2[0, ..., 1] = scalar
+        m2[..., 2, 0] = scalar
+        self.assertEqual(m2[1, 2], 99)
+        self.assertEqual(m2[0, 1], 99)
+        self.assertEqual(m2[2, 0], 99)
+
+        buf = bytearray(struct.pack('6i', *range(6)))
+        mi = memoryview(buf).cast('i', shape=[2, 3])
+        mi[1, 2, ...] = memoryview(struct.pack('i', 42)).cast('i', shape=())
+        self.assertEqual(mi[1, 2], 42)
+        self.assertRaises(ValueError, mi.__setitem__, (0, 0, ...), scalar)
+
 
 class OtherTest(unittest.TestCase):
     def test_gc_cleared_view(self):
