@@ -307,8 +307,7 @@ PyTypeObject _PyManagedBuffer_Type = {
 
 /* The functions in this section take a source and a destination buffer
    with the same logical structure: format, itemsize, ndim and shape
-   are identical, with ndim > 0 (except copy_buffer(), which also handles
-   ndim == 0).
+   are identical, with ndim > 0.
 
    NOTE: All buffers are assumed to have PyBUF_FULL information, which
    is the case for memoryviews! */
@@ -490,19 +489,10 @@ copy_buffer(const Py_buffer *dest, const Py_buffer *src)
 {
     char *mem = NULL;
 
-    assert(dest->ndim >= 0);
+    assert(dest->ndim > 0);
 
     if (!equiv_structure(dest, src))
         return -1;
-
-    if (dest->ndim == 0) {
-        /* 0-D views hold a single scalar at buf with no shape or strides. */
-        assert(src->ndim == 0);
-        if (dest->itemsize > 0) {
-            memmove(dest->buf, src->buf, dest->itemsize);
-        }
-        return 0;
-    }
 
     if (!last_dim_is_contiguous(dest, src)) {
         mem = PyMem_Malloc(dest->shape[dest->ndim-1] * dest->itemsize);
@@ -3076,10 +3066,13 @@ memory_subscript_pinned(PyObject *_self, PyObject *key)
 
 /* Assign 'value' to the sub-view selected by 'key' (a slice, ellipsis, or a
    tuple mixing slices and integer indices).  The lvalue sub-view is produced
-   by memory_subscript_pinned(); 'value' must be an exporter with a matching shape
-   and format, and is copied in via copy_buffer(). */
+   by memory_subscript_pinned().  For a 0-D sub-view, 'value' may be either a
+   0-D buffer exporter (copied after equiv_structure()) or a scalar packed via
+   pack_single(); otherwise 'value' must export a buffer with matching shape
+   and format, copied via copy_buffer(). */
 static int
-memory_ass_view(PyMemoryViewObject *self, PyObject *key, PyObject *value)
+memory_ass_view(PyMemoryViewObject *self, PyObject *key, PyObject *value,
+                const char *fmt)
 {
     PyObject *lvalue = memory_subscript_pinned((PyObject *)self, key);
     if (lvalue == NULL)
@@ -3092,13 +3085,37 @@ memory_ass_view(PyMemoryViewObject *self, PyObject *key, PyObject *value)
         return -1;
     }
 
+    Py_buffer *lview = &((PyMemoryViewObject *)lvalue)->view;
     Py_buffer src;
-    if (PyObject_GetBuffer(value, &src, PyBUF_FULL_RO) < 0) {
-        Py_DECREF(lvalue);
-        return -1;
+    int ret = -1;
+
+    if (lview->ndim > 0 || PyObject_CheckBuffer(value)) {
+        if (PyObject_GetBuffer(value, &src, PyBUF_FULL_RO) < 0) {
+            goto done;
+        }
+        if (lview->ndim > 0) {
+            ret = copy_buffer(lview, &src);
+            PyBuffer_Release(&src);
+            goto done;
+        }
+        if (src.ndim == 0) {
+            if (equiv_structure(lview, &src)) {
+                if (lview->itemsize > 0) {
+                    memmove(lview->buf, src.buf, lview->itemsize);
+                }
+                ret = 0;
+            }
+            PyBuffer_Release(&src);
+            goto done;
+        }
+        /* Non-0-D buffer (e.g. bytes for format 'c'): fall through to
+           pack_single(). */
+        PyBuffer_Release(&src);
     }
-    int ret = copy_buffer(&((PyMemoryViewObject *)lvalue)->view, &src);
-    PyBuffer_Release(&src);
+
+    ret = pack_single(self, (char *)lview->buf, value, fmt);
+
+done:
     Py_DECREF(lvalue);
     return ret;
 }
@@ -3127,8 +3144,10 @@ memory_ass_sub_pinned(PyObject *_self, PyObject *key, PyObject *value)
         return -1;
     }
     if (view->ndim == 0) {
-        if (key == Py_Ellipsis ||
-            (PyTuple_Check(key) && PyTuple_GET_SIZE(key)==0)) {
+        if (key == Py_Ellipsis) {
+            return memory_ass_view(self, key, value, fmt);
+        }
+        if (PyTuple_Check(key) && PyTuple_GET_SIZE(key) == 0) {
             ptr = (char *)view->buf;
             return pack_single(self, ptr, value, fmt);
         }
@@ -3142,7 +3161,7 @@ memory_ass_sub_pinned(PyObject *_self, PyObject *key, PyObject *value)
     if (_PyIndex_Check(key)) {
         Py_ssize_t index;
         if (1 < view->ndim) {
-            return memory_ass_view(self, key, value);
+            return memory_ass_view(self, key, value, fmt);
         }
         index = PyNumber_AsSsize_t(key, PyExc_IndexError);
         if (index == -1 && PyErr_Occurred())
@@ -3186,7 +3205,7 @@ memory_ass_sub_pinned(PyObject *_self, PyObject *key, PyObject *value)
         return pack_single(self, ptr, value, fmt);
     }
     if (PySlice_Check(key) || PyTuple_Check(key) || key == Py_Ellipsis) {
-        return memory_ass_view(self, key, value);
+        return memory_ass_view(self, key, value, fmt);
     }
 
     PyErr_SetString(PyExc_TypeError, "memoryview: invalid slice key");
