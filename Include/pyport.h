@@ -479,9 +479,13 @@ extern "C" {
 
 /* Some WebAssembly platforms do not provide a working pthread implementation.
  * Thread support is stubbed and any attempt to create a new thread fails.
+ *
+ * WASI 0.3 has cooperative threads.  The GIL makes them take turns, so they
+ * don't work well enough without it.
  */
 #if (!defined(HAVE_PTHREAD_STUBS) && \
-     !defined(__wasi__) && \
+     (!defined(__wasi__) || (defined(__wasi_cooperative_threads__) && \
+                             !defined(Py_GIL_DISABLED))) && \
       (!defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)))
 #  define Py_CAN_START_THREADS 1
 #endif
